@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZülalLog</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+input, textarea, select { outline: none; }
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: #1a1a30; }
+::-webkit-scrollbar-thumb { background: #444; border-radius: 3px; }
+body.dark { background: #0d0d1a; }
+body.light { background: #f0f4ff; }
+</style>
+</head>
+<body class="dark">
+<div id="root"></div>
+<script type="text/babel">
+
+const { useState, useEffect, useCallback } = React;
+
+const GOAL_P = 167;
+
+// Per-100q dəyərlər + default porsiya + vahid
+const QUICK_FOODS = [
+  { n:'Toyuq döşü (bişmiş)',  p:31,  f:3.6, c:0,   def:150, u:'g'  },
+  { n:'Ton balığı (konserv)', p:29,  f:1.0, c:0,   def:100, u:'g'  },
+  { n:'Somon (bişmiş)',       p:25,  f:13,  c:0,   def:120, u:'g'  },
+  { n:'Karides (bişmiş)',     p:24,  f:1.7, c:0,   def:100, u:'g'  },
+  { n:'Dana qıyma (bişmiş)', p:26,  f:15,  c:0,   def:100, u:'g'  },
+  { n:'Yumurta',              p:13,  f:11,  c:1.1, def:2,   u:'pc', pg:55 },
+  { n:'Kəsmik',               p:11,  f:4.3, c:3.4, def:150, u:'g'  },
+  { n:'Süzmə pendir',         p:11,  f:0.5, c:3.9, def:100, u:'g'  },
+  { n:'Yulaf (quru)',         p:13,  f:6.9, c:66,  def:50,  u:'g'  },
+  { n:'Leblebi (qovrulmuş)',  p:20,  f:6.0, c:60,  def:50,  u:'g'  },
+  { n:'Soya pupası (bişmiş)', p:17,  f:9,   c:10,  def:100, u:'g'  },
+  { n:'Badam',                p:21,  f:50,  c:22,  def:30,  u:'g'  },
+  { n:'Yer fıstığı',          p:26,  f:49,  c:16,  def:30,  u:'g'  },
+  { n:'Parmezan peyniri',     p:36,  f:25,  c:0,   def:20,  u:'g'  },
+  { n:'Spirulina (toz)',      p:57,  f:8,   c:24,  def:10,  u:'g'  },
+];
+
+const MEALS = ['Səhər','Günorta','Axşamüstü','Axşam','Digər'];
+
+function calcMacros(qf, amt) {
+  const g = qf.u === 'pc' ? amt * (qf.pg || 55) : amt;
+  const r = g / 100;
+  return {
+    p: Math.round(qf.p * r * 10) / 10,
+    f: Math.round(qf.f * r * 10) / 10,
+    c: Math.round(qf.c * r * 10) / 10
+  };
+}
+
+// Bütün günləri 31.03.2026 – 31.03.2027 arası generate et
+function genDays() {
+  const AY_AD = ['Yanvar','Fevral','Mart','Aprel','May','İyun','İyul','Avqust','Sentyabr','Oktyabr','Noyabr','Dekabr'];
+  const GUN_AD = ['Bazar','Bazar ertəsi','Çərşənbə axşamı','Çərşənbə','Cümə axşamı','Cümə','Şənbə'];
+  const days = [];
+  const start = new Date(2026, 2, 31); // 31 Mart 2026
+  const end   = new Date(2027, 2, 31); // 31 Mart 2027
+  let d = new Date(start);
+  while (d <= end) {
+    const dd = String(d.getDate()).padStart(2,'0');
+    const mm = String(d.getMonth()+1).padStart(2,'0');
+    const yy = d.getFullYear();
+    const tarix = `${dd}.${mm}.${yy}`;
+    const ayIdx = d.getMonth();
+    const ayAd  = AY_AD[ayIdx] + (yy === 2027 ? ' 2027' : '');
+    days.push({ tarix, gun: GUN_AD[d.getDay()], ay: ayAd });
+    d.setDate(d.getDate() + 1);
+  }
+  return days;
+}
+
+const GUNLER = genDays();
+const AY_LIST = [...new Set(GUNLER.map(g => g.ay))];
+
+function todayTarix() {
+  const n = new Date();
+  return `${String(n.getDate()).padStart(2,'0')}.${String(n.getMonth()+1).padStart(2,'0')}.${n.getFullYear()}`;
+}
+
+const INIT_DATA = {
+  "31.03.2026": { meals:{ "Səhər":[], "Günorta":[], "Axşamüstü":[], "Axşam":[], "Digər":[] }, notes:"", enerji:0, ruhhal:"", qeyd:"" },
+};
+
+function App() {
+  const [D, setD] = useState(true); // dark mode
+  const [logs, setLogs] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('zulallog_v1') || 'null') || INIT_DATA; } catch(e) { return INIT_DATA; }
+  });
+  const [selAy, setSelAy] = useState(() => {
+    const t = todayTarix(); const g = GUNLER.find(x=>x.tarix===t); return g ? g.ay : 'May';
+  });
+  const [selTarix, setSelTarix] = useState(null);
+  const [saveStatus, setSaveStatus] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
+
+  // Add form state
+  const [selMeal, setSelMeal] = useState('Səhər');
+  const [aqIdx, setAqIdx] = useState(null);
+  const [fName, setFName] = useState('');
+  const [fAmt, setFAmt] = useState('');
+  const [fP, setFP] = useState('');
+  const [fF, setFF] = useState('');
+  const [fC, setFC] = useState('');
+
+  useEffect(() => {
+    try { localStorage.setItem('zulallog_v1', JSON.stringify(logs)); } catch(e){}
+  }, [logs]);
+
+  const getLog = (t) => logs[t] || { meals:{}, notes:'', enerji:0, ruhhal:'', qeyd:'' };
+  const getMeals = (t) => {
+    const l = getLog(t); const m = l.meals || {};
+    MEALS.forEach(meal => { if(!m[meal]) m[meal]=[]; });
+    return m;
+  };
+
+  const getDayTotals = (t) => {
+    const m = getMeals(t); let p=0,f=0,c=0;
+    MEALS.forEach(meal => (m[meal]||[]).forEach(it=>{ p+=it.p||0; f+=it.f||0; c+=it.c||0; }));
+    return { p:Math.round(p*10)/10, f:Math.round(f*10)/10, c:Math.round(c*10)/10, kcal:Math.round(p*4+f*9+c*4) };
+  };
+
+  const updateLog = (t, upd) => setLogs(prev => ({ ...prev, [t]: { ...getLog(t), ...upd } }));
+
+  const addItem = () => {
+    if (!fName.trim()) return;
+    const amt = parseFloat(fAmt) || null;
+    const p = parseFloat(fP) || 0;
+    const f = parseFloat(fF) || 0;
+    const c = parseFloat(fC) || 0;
+    const u = (aqIdx !== null && QUICK_FOODS[aqIdx].u === 'pc') ? 'pc' : 'g';
+    const now = new Date();
+    const saat = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+    const cur = getMeals(selTarix);
+    const newItem = { id:'i_'+Date.now(), n:fName.trim(), p, f, c, amt, u, saat };
+    const updMeals = { ...cur, [selMeal]: [...(cur[selMeal]||[]), newItem] };
+    updateLog(selTarix, { ...getLog(selTarix), meals: updMeals });
+    setFName(''); setFAmt(''); setFP(''); setFF(''); setFC(''); setAqIdx(null);
+  };
+
+  const removeItem = (t, meal, id) => {
+    const cur = getMeals(t);
+    const updMeals = { ...cur, [meal]: cur[meal].filter(i=>i.id!==id) };
+    updateLog(t, { ...getLog(t), meals: updMeals });
+  };
+
+  const handleQuick = (i) => {
+    if (aqIdx === i) { setAqIdx(null); setFName(''); setFAmt(''); setFP(''); setFF(''); setFC(''); return; }
+    const qf = QUICK_FOODS[i];
+    setAqIdx(i); setFName(qf.n); setFAmt(String(qf.def));
+    const m = calcMacros(qf, qf.def);
+    setFP(String(m.p)); setFF(String(m.f)); setFC(String(m.c));
+  };
+
+  const handleAmtChange = (val) => {
+    setFAmt(val);
+    if (aqIdx !== null) {
+      const qf = QUICK_FOODS[aqIdx]; const amt = parseFloat(val) || qf.def;
+      const m = calcMacros(qf, amt);
+      setFP(String(m.p)); setFF(String(m.f)); setFC(String(m.c));
+    }
+  };
+
+  const handleSave = () => {
+    try { localStorage.setItem('zulallog_v1', JSON.stringify(logs)); setSaveStatus('saved'); setTimeout(()=>setSaveStatus(''),2000); } catch(e){}
+  };
+
+  const handleExport = () => {
+    const t = todayTarix(); const log = getLog(t); const tots = getDayTotals(t);
+    const lines = [`📊 ZülalLog — ${t}`, `Zülal: ${tots.p}q / ${GOAL_P}q hədəf (${Math.round(tots.p/GOAL_P*100)}%)`, `Yağ: ${tots.f}q · Karb: ${tots.c}q · Kalori: ~${tots.kcal}kcal`, ''];
+    MEALS.forEach(meal => {
+      const items = (log.meals||{})[meal]||[];
+      if (items.length) { lines.push(`🍽 ${meal}:`); items.forEach(i=>lines.push(`  • ${i.n}${i.amt?(i.u==='pc'?' '+i.amt+'ədəd':' '+i.amt+'q'):''} — Z:${i.p}q Y:${i.f}q K:${i.c}q`)); }
+    });
+    if (log.qeyd) lines.push('', '📝 '+log.qeyd);
+    navigator.clipboard.writeText(lines.join('\n')).then(()=>{ setCopyStatus('copied'); setTimeout(()=>setCopyStatus(''),2500); });
+  };
+
+  const handleBackup = () => {
+    const blob = new Blob([JSON.stringify(logs,null,2)],{type:'application/json'});
+    const a = document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download=`zulallog_${todayTarix()}.json`; a.click();
+  };
+
+  const handleRestore = () => {
+    const inp = document.createElement('input'); inp.type='file'; inp.accept='.json';
+    inp.onchange = e => {
+      const fr = new FileReader(); fr.onload = ev => {
+        try { const d = JSON.parse(ev.target.result); setLogs(d); alert('Bərpa edildi!'); } catch(err) { alert('Fayl oxuna bilmədi'); }
+      }; fr.readAsText(e.target.files[0]);
+    }; inp.click();
+  };
+
+  const colors = D ? {
+    bg:'#0d0d1a', card:'#12122a', cardBorder:'#252545',
+    row:'#0e0e20', rowBorder:'#252540', rowDone:'#0a1a12', rowBorderDone:'#1a4a2a',
+    rowSel:'#1a1a3a', rowBorderSel:'#ffd700',
+    text:'#e0e0f0', textMuted:'#8888aa', textDone:'#4CAF50', gold:'#ffd700',
+    pill:'#1a1a35', pillAct:'#ffd700', pillActText:'#000',
+    statBg:'#0e0e25', statBorder:'#2a2a50',
+    inputBg:'#1a1a35', inputBorder:'#333366',
+    mealActBg:'#1a2a1a', mealActColor:'#4CAF50',
+    green:'#4CAF50', greenDim:'#1a3a2a', greenBright:'#81C784',
+    qbtnBg:'#1a1a35', qbtnActBg:'#1a3a1a', qbtnActColor:'#4CAF50',
+    hint:'#4CAF50', hintBg:'#071207',
+    prog:'#1a1a35',
+  } : {
+    bg:'#f0f4ff', card:'#ffffff', cardBorder:'#dde0f0',
+    row:'#fff', rowBorder:'#dde0f0', rowDone:'#e8f5e9', rowBorderDone:'#a5d6a7',
+    rowSel:'#ddeeff', rowBorderSel:'#1565c0',
+    text:'#1a1a3a', textMuted:'#666688', textDone:'#2e7d32', gold:'#1565c0',
+    pill:'#e0e4f8', pillAct:'#1565c0', pillActText:'#fff',
+    statBg:'#e8eaf6', statBorder:'#c5cae9',
+    inputBg:'#f5f6ff', inputBorder:'#c5cae9',
+    mealActBg:'#e8f5e9', mealActColor:'#2e7d32',
+    green:'#2e7d32', greenDim:'#e8f5e9', greenBright:'#388e3c',
+    qbtnBg:'#e8eaf6', qbtnActBg:'#e8f5e9', qbtnActColor:'#2e7d32',
+    hint:'#2e7d32', hintBg:'#f1f8f1',
+    prog:'#e0e4f8',
+  };
+
+  const filtered = GUNLER.filter(g => g.ay === selAy);
+  const today = todayTarix();
+
+  // Stats
+  const totalLogged = Object.values(logs).filter(l => {
+    if (!l.meals) return false;
+    return MEALS.some(m => (l.meals[m]||[]).length > 0);
+  }).length;
+  const goalDays = Object.values(logs).filter(l => {
+    if (!l.meals) return false;
+    let p=0; MEALS.forEach(m=>(l.meals[m]||[]).forEach(i=>p+=i.p||0)); return p>=GOAL_P;
+  }).length;
+
+  const selLog = selTarix ? getLog(selTarix) : null;
+  const selMeals = selTarix ? getMeals(selTarix) : {};
+  const selTots = selTarix ? getDayTotals(selTarix) : null;
+  const pct = selTots ? Math.min(Math.round(selTots.p/GOAL_P*100),100) : 0;
+
+  const autoHint = aqIdx !== null ? (() => {
+    const qf = QUICK_FOODS[aqIdx]; const amt = parseFloat(fAmt)||qf.def;
+    const m = calcMacros(qf, amt); const ul = qf.u==='pc'?'ədəd':'q';
+    return `${amt}${ul} → Z:${m.p}q · Y:${m.f}q · K:${m.c}q   |   100q: Z${qf.p} Y${qf.f} K${qf.c}`;
+  })() : '';
+
+  const s = { fontFamily:'Arial,sans-serif', padding:'12px 14px', maxWidth:600, margin:'0 auto' };
+
+  return (
+    <div style={{...s, background:colors.bg, minHeight:'100vh', color:colors.text}}>
+
+      {/* HEADER */}
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14}}>
+        <div>
+          <div style={{fontSize:20,fontWeight:'bold',color:colors.gold}}>🥩 ZülalLog</div>
+          <div style={{fontSize:11,color:colors.textMuted}}>93 kq · hədəf {GOAL_P}q/gün</div>
+        </div>
+        <button onClick={()=>{ setD(!D); document.body.className=D?'light':'dark'; }}
+          style={{padding:'6px 12px',borderRadius:8,border:`1px solid ${colors.cardBorder}`,
+            background:colors.card,color:colors.text,cursor:'pointer',fontSize:13}}>
+          {D?'☀️ Açıq':'🌙 Tünd'}
+        </button>
+      </div>
+
+      {/* STAT CARDS */}
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8,marginBottom:14}}>
+        {[
+          {label:'Qeydli gün', val:totalLogged, icon:'📅'},
+          {label:'Hədəf tutuldu', val:goalDays, icon:'✅'},
+          {label:'Günlük hədəf', val:GOAL_P+'q', icon:'🎯'},
+        ].map(st=>(
+          <div key={st.label} style={{background:colors.statBg,border:`1px solid ${colors.statBorder}`,
+            borderRadius:10,padding:'10px 8px',textAlign:'center'}}>
+            <div style={{fontSize:18}}>{st.icon}</div>
+            <div style={{fontSize:20,fontWeight:'bold',color:colors.gold,fontFamily:'monospace'}}>{st.val}</div>
+            <div style={{fontSize:10,color:colors.textMuted,marginTop:2}}>{st.label}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* AY SEÇİCİ */}
+      <div style={{display:'flex',gap:6,overflowX:'auto',paddingBottom:6,marginBottom:12,scrollbarWidth:'none'}}>
+        {AY_LIST.map(ay=>(
+          <button key={ay} onClick={()=>setSelAy(ay)}
+            style={{flexShrink:0,padding:'6px 14px',borderRadius:20,border:'none',cursor:'pointer',
+              fontSize:12,fontWeight:selAy===ay?'bold':'normal',whiteSpace:'nowrap',
+              background:selAy===ay?colors.pillAct:colors.pill,
+              color:selAy===ay?colors.pillActText:colors.textMuted}}>
+            {ay}
+          </button>
+        ))}
+      </div>
+
+      {/* GÜN DETAYı */}
+      {selTarix && selLog && (
+        <div style={{background:colors.card,border:`1px solid ${colors.rowBorderSel}`,
+          borderRadius:12,padding:14,marginBottom:12}}>
+
+          {/* Başlıq */}
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:12}}>
+            <div>
+              <div style={{color:colors.gold,fontSize:16,fontWeight:'bold'}}>{selTarix}</div>
+              <div style={{color:colors.textMuted,fontSize:12}}>{GUNLER.find(g=>g.tarix===selTarix)?.gun}</div>
+            </div>
+            <button onClick={()=>setSelTarix(null)}
+              style={{background:'none',border:'none',color:colors.textMuted,fontSize:20,cursor:'pointer'}}>×</button>
+          </div>
+
+          {/* Makro özeti */}
+          <div style={{background:D?'#0a0a1a':colors.statBg,borderRadius:10,padding:12,marginBottom:12}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-end',marginBottom:8}}>
+              <div>
+                <div style={{fontSize:10,color:colors.textMuted,marginBottom:2}}>ZÜLAL</div>
+                <div style={{fontSize:32,fontWeight:'bold',fontFamily:'monospace',color:
+                  pct>=100?colors.green:pct>=60?colors.gold:'#e57373'}}>
+                  {Math.round(selTots.p)}<span style={{fontSize:14,fontWeight:'normal',color:colors.textMuted}}>q</span>
+                </div>
+              </div>
+              <div style={{textAlign:'right'}}>
+                <div style={{fontSize:10,color:colors.textMuted}}>hədəf</div>
+                <div style={{fontSize:14,fontFamily:'monospace',color:colors.textMuted}}>{GOAL_P}q</div>
+              </div>
+            </div>
+            <div style={{background:colors.prog,borderRadius:4,height:8,overflow:'hidden'}}>
+              <div style={{height:'100%',borderRadius:4,transition:'width .4s',
+                width:pct+'%',background:pct>=100?colors.green:pct>=60?colors.gold:'#e57373'}}/>
+            </div>
+            <div style={{display:'flex',gap:8,marginTop:10}}>
+              {[
+                {l:'Yağ',v:selTots.f+'q',c:'#ff9800'},
+                {l:'Karb',v:selTots.c+'q',c:'#5B9BD5'},
+                {l:'Kalori',v:'~'+selTots.kcal+'kcal',c:colors.textMuted},
+                {l:'%',v:pct+'%',c:pct>=100?colors.green:colors.gold},
+              ].map(x=>(
+                <div key={x.l} style={{flex:1,background:colors.inputBg,borderRadius:6,padding:'6px 4px',textAlign:'center'}}>
+                  <div style={{fontSize:9,color:colors.textMuted}}>{x.l}</div>
+                  <div style={{fontSize:13,fontWeight:'bold',fontFamily:'monospace',color:x.c}}>{x.v}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Öyün tabları */}
+          <div style={{display:'flex',gap:5,marginBottom:10,flexWrap:'wrap'}}>
+            {MEALS.map(m=>{
+              const cnt=(selMeals[m]||[]).length;
+              const act=selMeal===m;
+              return (
+                <button key={m} onClick={()=>setSelMeal(m)}
+                  style={{padding:'5px 10px',borderRadius:20,border:`1px solid ${act?colors.green:colors.cardBorder}`,
+                    cursor:'pointer',fontSize:11,
+                    background:act?colors.mealActBg:colors.inputBg,
+                    color:act?colors.mealActColor:colors.textMuted,fontWeight:act?'bold':'normal'}}>
+                  {m}{cnt>0?` (${cnt})`:''}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Əlavə formu */}
+          <div style={{background:D?'#0d0d20':colors.statBg,borderRadius:10,padding:12,marginBottom:12}}>
+            <div style={{fontSize:10,color:colors.textMuted,marginBottom:8,textTransform:'uppercase',letterSpacing:'.5px'}}>
+              Sürətli əlavə
+            </div>
+            <div style={{display:'flex',flexWrap:'wrap',gap:5,marginBottom:8}}>
+              {QUICK_FOODS.map((qf,i)=>{
+                const ul=qf.u==='pc'?'əd':'q';
+                return (
+                  <button key={i} onClick={()=>handleQuick(i)}
+                    style={{padding:'3px 9px',borderRadius:20,border:'none',cursor:'pointer',fontSize:11,
+                      background:aqIdx===i?colors.qbtnActBg:colors.qbtnBg,
+                      color:aqIdx===i?colors.qbtnActColor:colors.textMuted,
+                      fontWeight:aqIdx===i?'bold':'normal'}}>
+                    {qf.n} ({qf.def}{ul})
+                  </button>
+                );
+              })}
+            </div>
+
+            {autoHint && (
+              <div style={{fontSize:11,color:colors.hint,background:colors.hintBg,
+                borderRadius:6,padding:'5px 8px',marginBottom:8,fontFamily:'monospace'}}>
+                {autoHint}
+              </div>
+            )}
+
+            <div style={{display:'grid',gridTemplateColumns:'1fr 70px',gap:6,marginBottom:6}}>
+              <div>
+                <div style={{fontSize:10,color:colors.textMuted,marginBottom:2}}>Məhsul adı</div>
+                <input value={fName} onChange={e=>setFName(e.target.value)}
+                  onKeyDown={e=>e.key==='Enter'&&addItem()}
+                  placeholder="məs. toyuq döşü"
+                  style={{width:'100%',background:colors.inputBg,border:`1px solid ${colors.inputBorder}`,
+                    color:colors.text,borderRadius:7,padding:'7px 9px',fontSize:13}}/>
+              </div>
+              <div>
+                <div style={{fontSize:10,color:colors.textMuted,marginBottom:2}}>
+                  {aqIdx!==null&&QUICK_FOODS[aqIdx].u==='pc'?'Ədəd':'Miqdar (q)'}
+                </div>
+                <input value={fAmt} onChange={e=>handleAmtChange(e.target.value)}
+                  type="number" min="0" step="any" placeholder="100"
+                  style={{width:'100%',background:aqIdx!==null?colors.mealActBg:colors.inputBg,
+                    border:`1px solid ${aqIdx!==null?colors.green:colors.inputBorder}`,
+                    color:aqIdx!==null?colors.mealActColor:colors.text,
+                    borderRadius:7,padding:'7px 9px',fontSize:13}}/>
+              </div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr auto',gap:6}}>
+              {[
+                {lbl:'Zülal q',val:fP,set:setFP,col:'#4CAF50'},
+                {lbl:'Yağ q',val:fF,set:setFF,col:'#ff9800'},
+                {lbl:'Karb q',val:fC,set:setFC,col:'#5B9BD5'},
+              ].map(x=>(
+                <div key={x.lbl}>
+                  <div style={{fontSize:10,color:x.col,marginBottom:2}}>{x.lbl}</div>
+                  <input value={x.val} onChange={e=>x.set(e.target.value)} type="number" min="0" step="any" placeholder="0"
+                    style={{width:'100%',background:aqIdx!==null?colors.mealActBg:colors.inputBg,
+                      border:`1px solid ${aqIdx!==null?colors.green:colors.inputBorder}`,
+                      color:aqIdx!==null?colors.mealActColor:colors.text,
+                      borderRadius:7,padding:'7px 9px',fontSize:13}}/>
+                </div>
+              ))}
+              <div style={{display:'flex',alignItems:'flex-end'}}>
+                <button onClick={addItem}
+                  style={{background:colors.green,color:'#fff',border:'none',borderRadius:7,
+                    padding:'8px 12px',fontSize:13,fontWeight:'bold',cursor:'pointer',whiteSpace:'nowrap'}}>
+                  + Əlavə
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Məhsul siyahısı */}
+          {(selMeals[selMeal]||[]).length === 0 ? (
+            <div style={{textAlign:'center',padding:16,color:colors.textMuted,fontSize:12,
+              border:`1px dashed ${colors.cardBorder}`,borderRadius:8,marginBottom:10}}>
+              {selMeal} üçün hələ əlavə edilməyib
+            </div>
+          ) : (
+            <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:10}}>
+              {(selMeals[selMeal]||[]).map(it=>(
+                <div key={it.id} style={{display:'flex',alignItems:'center',gap:8,
+                  background:colors.inputBg,border:`1px solid ${colors.inputBorder}`,
+                  borderRadius:8,padding:'8px 10px'}}>
+                  <div style={{flex:1}}>
+                    <div style={{fontSize:13,fontWeight:'bold',color:colors.text}}>{it.n}</div>
+                    <div style={{fontSize:11,color:colors.textMuted,fontFamily:'monospace'}}>
+                      {it.amt?(it.u==='pc'?it.amt+'ədəd':it.amt+'q'):''}
+                      {it.amt&&it.saat?' · ':''}{it.saat||''}
+                    </div>
+                  </div>
+                  <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                    <span style={{fontSize:11,padding:'2px 7px',borderRadius:20,background:colors.greenDim,color:colors.green,fontFamily:'monospace',fontWeight:'bold'}}>{it.p}q Z</span>
+                    <span style={{fontSize:11,padding:'2px 7px',borderRadius:20,background:D?'#2a1800':'#fff3e0',color:'#ff9800',fontFamily:'monospace',fontWeight:'bold'}}>{it.f}q Y</span>
+                    {it.c>0&&<span style={{fontSize:11,padding:'2px 7px',borderRadius:20,background:D?'#0a1525':'#e3f2fd',color:'#5B9BD5',fontFamily:'monospace',fontWeight:'bold'}}>{it.c}q K</span>}
+                  </div>
+                  <button onClick={()=>removeItem(selTarix,selMeal,it.id)}
+                    style={{width:22,height:22,borderRadius:'50%',border:`1px solid ${colors.cardBorder}`,
+                      background:'none',color:colors.textMuted,cursor:'pointer',fontSize:14,
+                      display:'flex',alignItems:'center',justifyContent:'center'}}>×</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Enerji + Ruh halı */}
+          <div style={{background:D?'#0a1a0a':'#e8f5e9',borderRadius:10,padding:12,
+            border:`1px solid ${D?'#1a3a1a':'#a5d6a7'}`,marginBottom:10}}>
+            <div style={{color:colors.green,fontWeight:'bold',fontSize:12,marginBottom:10}}>📊 Gün qiymətləndirməsi</div>
+            <div style={{marginBottom:8}}>
+              <div style={{color:colors.textMuted,fontSize:11,marginBottom:5}}>⚡ Enerji:</div>
+              <div style={{display:'flex',gap:5}}>
+                {[['1','😩'],['2','😕'],['3','😐'],['4','😊'],['5','🔥']].map(([n,e])=>(
+                  <button key={n} onClick={()=>updateLog(selTarix,{...selLog,enerji:Number(n)})}
+                    style={{flex:1,height:40,borderRadius:8,border:'none',cursor:'pointer',fontSize:12,
+                      background:selLog.enerji===Number(n)?colors.green:(D?'#1a2a1a':'#c8e6c9'),
+                      color:selLog.enerji===Number(n)?'#fff':(D?'#aaa':'#333')}}>
+                    {e}<br/><span style={{fontSize:9}}>{n}/5</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div style={{marginBottom:8}}>
+              <div style={{color:colors.textMuted,fontSize:11,marginBottom:5}}>😊 Ruh halı:</div>
+              <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                {[['😴','Yorğun'],['😐','Orta'],['🙂','Yaxşı'],['😄','Əla'],['🔥','Möhtəşəm']].map(([e,l])=>(
+                  <button key={l} onClick={()=>updateLog(selTarix,{...selLog,ruhhal:l})}
+                    style={{padding:'5px 9px',borderRadius:8,border:'none',cursor:'pointer',fontSize:11,
+                      background:selLog.ruhhal===l?colors.green:(D?'#1a2a1a':'#c8e6c9'),
+                      color:selLog.ruhhal===l?'#fff':(D?'#aaa':'#222')}}>
+                    {e} {l}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div style={{color:colors.textMuted,fontSize:11,marginBottom:5}}>📝 Gün qeydi:</div>
+              <textarea value={selLog.qeyd||''} rows={3}
+                onChange={e=>updateLog(selTarix,{...selLog,qeyd:e.target.value})}
+                placeholder="Bu gün nə yedim? Özümü necə hiss etdim?..."
+                style={{width:'100%',background:colors.inputBg,border:`1px solid ${colors.inputBorder}`,
+                  color:colors.text,borderRadius:8,padding:8,fontSize:12,resize:'none',
+                  fontFamily:'Arial,sans-serif',lineHeight:1.5}}/>
+            </div>
+          </div>
+
+        </div>
+      )}
+
+      {/* GÜN SİYAHISI */}
+      <div style={{display:'flex',flexDirection:'column',gap:6}}>
+        {filtered.map(g=>{
+          const tots = getDayTotals(g.tarix);
+          const hasData = tots.p > 0;
+          const goalMet = tots.p >= GOAL_P;
+          const isSel = selTarix === g.tarix;
+          const isToday = g.tarix === today;
+          return (
+            <div key={g.tarix} onClick={()=>setSelTarix(isSel?null:g.tarix)}
+              style={{
+                background:isSel?colors.rowSel:goalMet?colors.rowDone:colors.row,
+                border:`1px solid ${isSel?colors.rowBorderSel:goalMet?colors.rowBorderDone:colors.rowBorder}`,
+                borderRadius:8,padding:'9px 12px',cursor:'pointer',
+                display:'flex',alignItems:'center',gap:10
+              }}>
+              <div style={{fontSize:18,minWidth:24,textAlign:'center'}}>
+                {goalMet?'✅':hasData?'🍽':'⬜'}
+              </div>
+              <div style={{flex:1}}>
+                <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+                  <span style={{color:colors.textMuted,fontSize:11}}>{g.tarix}</span>
+                  <span style={{color:goalMet?colors.textDone:isToday?colors.gold:colors.text,
+                    fontSize:13,fontWeight:'bold'}}>
+                    {g.gun}{isToday?' 📍':''}
+                  </span>
+                </div>
+                {hasData && (
+                  <div style={{color:colors.textMuted,fontSize:11,marginTop:3,display:'flex',gap:10,alignItems:'center'}}>
+                    <span style={{color:goalMet?colors.green:colors.gold,fontFamily:'monospace',fontWeight:'bold'}}>
+                      Z:{tots.p}q
+                    </span>
+                    <span>Y:{tots.f}q</span>
+                    <span>K:{tots.c}q</span>
+                    <span>~{tots.kcal}kcal</span>
+                    <div style={{flex:1,background:colors.prog,borderRadius:3,height:5,overflow:'hidden',maxWidth:80}}>
+                      <div style={{height:'100%',background:goalMet?colors.green:colors.gold,
+                        width:Math.min(Math.round(tots.p/GOAL_P*100),100)+'%'}}/>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div style={{color:colors.textMuted,fontSize:16}}>›</div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* DÜYMƏLƏR */}
+      <div style={{display:'flex',gap:8,justifyContent:'center',marginTop:20,paddingBottom:20,flexWrap:'wrap'}}>
+        <button onClick={handleSave}
+          style={{padding:'11px 20px',fontSize:13,fontWeight:'bold',borderRadius:10,border:'none',cursor:'pointer',
+            background:saveStatus==='saved'?colors.green:colors.gold,color:'#000'}}>
+          {saveStatus==='saved'?'✅ Saxlanıldı!':'💾 Saxla'}
+        </button>
+        <button onClick={handleExport}
+          style={{padding:'11px 20px',fontSize:13,fontWeight:'bold',borderRadius:10,cursor:'pointer',
+            background:copyStatus==='copied'?'#5B9BD5':colors.statBg,
+            color:copyStatus==='copied'?'#fff':'#5B9BD5',border:'1px solid #5B9BD5'}}>
+          {copyStatus==='copied'?'✅ Kopyalandı!':'📋 Kloda paylaş'}
+        </button>
+        <button onClick={handleBackup}
+          style={{padding:'11px 20px',fontSize:13,fontWeight:'bold',borderRadius:10,cursor:'pointer',
+            background:colors.greenDim,color:colors.green,border:`1px solid ${colors.green}`}}>
+          📥 Yedəklə
+        </button>
+        <button onClick={handleRestore}
+          style={{padding:'11px 20px',fontSize:13,fontWeight:'bold',borderRadius:10,cursor:'pointer',
+            background:D?'#2a1a0a':'#fff3e0',color:'#ff9800',border:'1px solid #ff9800'}}>
+          📤 Bərpa et
+        </button>
+      </div>
+
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
